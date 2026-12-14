@@ -16,6 +16,14 @@ import mongoose from "mongoose";
  */
 const keystonePermitSchema = new mongoose.Schema(
     {
+        // Which Stack4Things site this permit belongs to (user/project IDs are
+        // only unique within one Keystone, so the site scopes them).
+        siteId: {
+            type: String,
+            required: true,
+            index: true
+        },
+
         // Keystone user UUID (the credentials.user_id sent on an authz check).
         keystoneUserId: {
             type: String,
@@ -83,10 +91,10 @@ const keystonePermitSchema = new mongoose.Schema(
     }
 );
 
-// One permit per (user, project, role). Re-issuing the same assignment updates
-// the existing document instead of creating a duplicate (idempotent).
+// One permit per (site, user, project, role). Re-issuing the same assignment
+// updates the existing document instead of creating a duplicate (idempotent).
 keystonePermitSchema.index(
-    { keystoneUserId: 1, projectId: 1, role: 1 },
+    { siteId: 1, keystoneUserId: 1, projectId: 1, role: 1 },
     { unique: true }
 );
 

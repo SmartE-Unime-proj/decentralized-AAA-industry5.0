@@ -22,9 +22,9 @@ import { getIssuerDid, getOrCreateUserDid } from "./keystoneIdentity.service.js"
  * Idempotent via the unique (user,project,role) index. The VC is (re)minted so
  * the stored credential always matches the current role→action resolution.
  */
-export const issuePermit = async ({ keystoneUserId, projectId, role, did = null }) => {
-    if (!keystoneUserId || !projectId || !role) {
-        throw new Error("keystoneUserId, projectId and role are required");
+export const issuePermit = async ({ siteId, keystoneUserId, projectId, role, did = null }) => {
+    if (!siteId || !keystoneUserId || !projectId || !role) {
+        throw new Error("siteId, keystoneUserId, projectId and role are required");
     }
     if (!isKnownRole(role)) {
         throw new Error(`Unknown role: ${role}`);
@@ -32,9 +32,9 @@ export const issuePermit = async ({ keystoneUserId, projectId, role, did = null 
 
     const actions = actionsForRole(role);
 
-    // Subject = the user's operator DID (created on user.created; create on demand
-    // if a role assignment somehow arrives first).
-    const subjectDid = did || (await getOrCreateUserDid(keystoneUserId));
+    // Subject = the user's operator DID for this site (created on user.created;
+    // create on demand if a role assignment somehow arrives first).
+    const subjectDid = did || (await getOrCreateUserDid(siteId, keystoneUserId));
     const issuerDid = await getIssuerDid();
 
     const credential = await issueKeystonePermit({
@@ -46,7 +46,7 @@ export const issuePermit = async ({ keystoneUserId, projectId, role, did = null 
     });
 
     const permit = await KeystonePermit.findOneAndUpdate(
-        { keystoneUserId, projectId, role },
+        { siteId, keystoneUserId, projectId, role },
         {
             $set: {
                 did: subjectDid,
@@ -67,9 +67,9 @@ export const issuePermit = async ({ keystoneUserId, projectId, role, did = null 
  * Revoke a single (user, project, role) permit — role_assignment.deleted.
  * "The next check must fail." No-op (null) if not found.
  */
-export const revokePermit = async ({ keystoneUserId, projectId, role, reason = "role_assignment.deleted" }) => {
+export const revokePermit = async ({ siteId, keystoneUserId, projectId, role, reason = "role_assignment.deleted" }) => {
     return KeystonePermit.findOneAndUpdate(
-        { keystoneUserId, projectId, role, status: "active" },
+        { siteId, keystoneUserId, projectId, role, status: "active" },
         { $set: { status: "revoked", revokedAt: new Date(), revokedReason: reason } },
         { new: true }
     );
@@ -79,9 +79,9 @@ export const revokePermit = async ({ keystoneUserId, projectId, role, reason = "
  * Revoke every active permit for a user — identity.user.deleted / disabled.
  * Returns the number revoked.
  */
-export const revokeAllForUser = async (keystoneUserId, reason = "user.deleted_or_disabled") => {
+export const revokeAllForUser = async (siteId, keystoneUserId, reason = "user.deleted_or_disabled") => {
     const res = await KeystonePermit.updateMany(
-        { keystoneUserId, status: "active" },
+        { siteId, keystoneUserId, status: "active" },
         { $set: { status: "revoked", revokedAt: new Date(), revokedReason: reason } }
     );
     return res.modifiedCount ?? 0;
@@ -91,9 +91,9 @@ export const revokeAllForUser = async (keystoneUserId, reason = "user.deleted_or
  * Revoke every active permit for a project — identity.project.deleted.
  * Returns the number revoked.
  */
-export const revokeAllForProject = async (projectId, reason = "project.deleted") => {
+export const revokeAllForProject = async (siteId, projectId, reason = "project.deleted") => {
     const res = await KeystonePermit.updateMany(
-        { projectId, status: "active" },
+        { siteId, projectId, status: "active" },
         { $set: { status: "revoked", revokedAt: new Date(), revokedReason: reason } }
     );
     return res.modifiedCount ?? 0;
@@ -109,10 +109,11 @@ export const revokeAllForProject = async (projectId, reason = "project.deleted")
  * (issuer DID document not cached — a misconfiguration), we fall back to the
  * stored action list so the gateway stays available, and log loudly.
  */
-export const hasPermit = async ({ userId, projectId, action }) => {
-    if (!userId || !projectId || !action) return false;
+export const hasPermit = async ({ siteId, userId, projectId, action }) => {
+    if (!siteId || !userId || !projectId || !action) return false;
 
     const permits = await KeystonePermit.find({
+        siteId,
         keystoneUserId: userId,
         projectId,
         status: "active"

@@ -11,10 +11,16 @@ import mongoose from "mongoose";
  */
 const keystoneUserSchema = new mongoose.Schema(
     {
+        // Stack4Things site — user IDs are only unique within one Keystone.
+        siteId: {
+            type: String,
+            required: true,
+            index: true
+        },
+
         keystoneUserId: {
             type: String,
             required: true,
-            unique: true,
             index: true
         },
 
@@ -37,5 +43,8 @@ const keystoneUserSchema = new mongoose.Schema(
     },
     { timestamps: true }
 );
+
+// One DID per (site, user).
+keystoneUserSchema.index({ siteId: 1, keystoneUserId: 1 }, { unique: true });
 
 export default mongoose.model("KeystoneUser", keystoneUserSchema);

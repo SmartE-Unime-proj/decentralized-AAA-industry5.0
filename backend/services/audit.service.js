@@ -14,21 +14,21 @@ const sha256Hex = (buf) =>
  *   twice yields one event, not two.
  * Returns { inserted, leafHash }.
  */
-const ingestRawAuditEvent = async (rawBuffer) => {
+const ingestRawAuditEvent = async (rawBuffer, siteId = null) => {
     const db = getDB();
 
-    const leafHash = sha256Hex(rawBuffer);
+    const leafHash = sha256Hex(rawBuffer);  // dedup/record key = sha256(raw bytes)
     const rawB64 = Buffer.from(rawBuffer).toString("base64");
     const timestamp = new Date().toISOString();
 
     const result = await db.run(
         `
         INSERT OR IGNORE INTO events
-            (rawPayload, leafHash, source, timestamp, status)
+            (rawPayload, leafHash, source, timestamp, status, site_id)
         VALUES
-            (?, ?, 's4t.audit', ?, 'PENDING')
+            (?, ?, 's4t.audit', ?, 'PENDING', ?)
         `,
-        [rawB64, leafHash, timestamp]
+        [rawB64, leafHash, timestamp, siteId]
     );
 
     return { inserted: result.changes > 0, leafHash };
@@ -41,7 +41,7 @@ const ingestRawAuditEvent = async (rawBuffer) => {
  * by deriving the leaf from the raw notification bytes.
  * Returns { inserted, leafHash }.
  */
-const createAuthenticateEvent = async ({ userId, outcome, rawBuffer }) => {
+const createAuthenticateEvent = async ({ userId, outcome, rawBuffer, siteId = null }) => {
     const db = getDB();
 
     const leafHash = rawBuffer ? sha256Hex(rawBuffer) : null;
@@ -51,16 +51,17 @@ const createAuthenticateEvent = async ({ userId, outcome, rawBuffer }) => {
     const result = await db.run(
         `
         INSERT OR IGNORE INTO events
-            (operatorDid, action, timestamp, status, source, rawPayload, leafHash)
+            (operatorDid, action, timestamp, status, source, rawPayload, leafHash, site_id)
         VALUES
-            (?, ?, ?, 'PENDING', 'keystone.authenticate', ?, ?)
+            (?, ?, ?, 'PENDING', 'keystone.authenticate', ?, ?, ?)
         `,
         [
             userId || null,
             `authenticate.${outcome || "unknown"}`,
             timestamp,
             rawB64,
-            leafHash
+            leafHash,
+            siteId
         ]
     );
 

@@ -1,77 +1,81 @@
 import amqp from "amqplib";
-import { RABBITMQ_URL } from "../config/env.js";
+import { SITES } from "../config/env.js";
 
 /*
- * Shared RabbitMQ connection + consumer registry.
- * ------------------------------------------------
- * - One connection for all consumers (s4t.audit, keystone notifications).
- * - Auto-reconnect with a fixed backoff: if RabbitMQ is down or drops, the
- *   gateway keeps serving (authz reads still work) and reconnects in the
- *   background. Nothing here ever throws into startup. (spec test C/D)
- * - Each consumer provides a `setup(channel)` that asserts/binds whatever it
- *   needs and returns the queue name to consume.
+ * Multi-site RabbitMQ layer (Mohsen: two sites, one gateway).
+ * ----------------------------------------------------------
+ * The gateway connects to EVERY site's broker (SITES in config) and runs each
+ * registered consumer once per site. A consumed message carries its site_id,
+ * taken from the broker it arrived on (Keystone notifications don't carry one).
+ *
+ * - One connection per site, auto-reconnecting with a fixed backoff; a broker
+ *   being down never crashes startup and the other sites keep working.
+ * - setup(channel, site) asserts/binds what the consumer needs (queue names are
+ *   per-broker, so the same name on two sites is fine) and returns the queue.
  *
  * Consumer shape:
- *   { name, setup: async (ch) => queueName, onMessage: async (msg, ch) => {},
+ *   { name, setup: async (ch, site) => queueName,
+ *     onMessage: async (msg, { siteId, channel }) => {},
  *     prefetch?, requeueOnError? }
  */
 
 const RETRY_MS = 5000;
 
 const consumers = [];
-let connection = null;
-let connecting = false;
+const connections = new Map();   // site_id -> connection
+const connecting = new Set();    // site_ids mid-connect
 
-const attachConsumer = async (c) => {
+const attachConsumer = async (site, conn, c) => {
     try {
-        const channel = await connection.createChannel();
+        const channel = await conn.createChannel();
         await channel.prefetch(c.prefetch || 10);
 
-        const queue = await c.setup(channel);
+        const queue = await c.setup(channel, site);
 
         await channel.consume(queue, async (msg) => {
             if (!msg) return;
             try {
-                await c.onMessage(msg, channel);
+                await c.onMessage(msg, { siteId: site.site_id, channel });
                 channel.ack(msg);
             } catch (err) {
-                console.error(`[amqp:${c.name}] handler error: ${err.message}`);
-                // requeueOnError=true only for idempotent, data-critical consumers
-                // (s4t.audit) so a transient DB blip doesn't drop an audit record.
-                // Otherwise drop (+log) to avoid poison-message requeue loops.
-                // TODO: wire a dead-letter queue for proper poison handling.
+                console.error(`[amqp:${site.site_id}:${c.name}] handler error: ${err.message}`);
                 channel.nack(msg, false, Boolean(c.requeueOnError));
             }
         });
 
-        console.log(`[amqp:${c.name}] consuming '${queue}'`);
+        console.log(`[amqp:${site.site_id}:${c.name}] consuming '${queue}'`);
     } catch (err) {
-        console.error(`[amqp:${c.name}] attach failed: ${err.message}`);
+        console.error(`[amqp:${site.site_id}:${c.name}] attach failed: ${err.message}`);
     }
 };
 
-const establish = async () => {
-    if (connecting || connection) return;
-    connecting = true;
+const establishSite = async (site) => {
+    if (connecting.has(site.site_id) || connections.has(site.site_id)) return;
+    if (!site.rabbitmq_url) {
+        console.warn(`[amqp:${site.site_id}] no rabbitmq_url configured — skipping`);
+        return;
+    }
+    connecting.add(site.site_id);
     try {
-        connection = await amqp.connect(RABBITMQ_URL);
+        const conn = await amqp.connect(site.rabbitmq_url);
 
-        connection.on("error", (e) => console.error(`[amqp] connection error: ${e.message}`));
-        connection.on("close", () => {
-            console.warn(`[amqp] connection closed — reconnecting in ${RETRY_MS}ms`);
-            connection = null;
-            setTimeout(establish, RETRY_MS);
+        conn.on("error", (e) => console.error(`[amqp:${site.site_id}] connection error: ${e.message}`));
+        conn.on("close", () => {
+            console.warn(`[amqp:${site.site_id}] connection closed — reconnecting in ${RETRY_MS}ms`);
+            connections.delete(site.site_id);
+            setTimeout(() => establishSite(site), RETRY_MS);
         });
 
-        console.log(`[amqp] connected: ${RABBITMQ_URL}`);
+        connections.set(site.site_id, conn);
+        console.log(`[amqp:${site.site_id}] connected`);
 
-        for (const c of consumers) await attachConsumer(c);
+        for (const c of consumers) await attachConsumer(site, conn, c);
     } catch (err) {
-        console.warn(`[amqp] connect failed (${err.message}) — retrying in ${RETRY_MS}ms`);
-        connection = null;
-        setTimeout(establish, RETRY_MS);
+        console.warn(`[amqp:${site.site_id}] connect failed (${err.message}) — retrying in ${RETRY_MS}ms`);
+        connections.delete(site.site_id);
+        setTimeout(() => establishSite(site), RETRY_MS);
     } finally {
-        connecting = false;
+        connecting.delete(site.site_id);
     }
 };
 
@@ -79,9 +83,9 @@ export const registerConsumer = (consumer) => {
     consumers.push(consumer);
 };
 
-// Kick off the connection (non-blocking — retries forever in the background).
+// Connect to every configured site (non-blocking; retries in the background).
 export const startAmqp = () => {
-    establish();
+    for (const site of SITES) establishSite(site);
 };
 
-export const isAmqpConnected = () => Boolean(connection);
+export const connectedSites = () => [...connections.keys()];

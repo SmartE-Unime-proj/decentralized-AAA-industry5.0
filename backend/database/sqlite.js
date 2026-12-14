@@ -52,17 +52,21 @@ const connectSQLite = async()=>{
 
             leafHash TEXT,
 
-            source TEXT DEFAULT 'action'
+            source TEXT DEFAULT 'action',
+
+            -- which Stack4Things site this event came from (multi-site)
+            site_id TEXT
 
         )
 
     `);
 
-    // Older DBs created before item 2 won't have the new columns — add them if missing.
+    // Older DBs created before these columns existed — add them if missing.
     for (const col of [
         "rawPayload TEXT",
         "leafHash TEXT",
-        "source TEXT DEFAULT 'action'"
+        "source TEXT DEFAULT 'action'",
+        "site_id TEXT"
     ]) {
         try {
             await db.exec(`ALTER TABLE events ADD COLUMN ${col}`);

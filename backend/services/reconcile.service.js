@@ -1,49 +1,42 @@
 import { listPermits, issuePermit, revokePermit } from "./keystonePermit.service.js";
 import { fetchRoleAssignmentsApi } from "./keystoneApi.service.js";
+import { SITES } from "../config/env.js";
 
 /*
- * Nightly reconcile   (spec item 6)
- * ---------------------------------
+ * Nightly reconcile   (spec item 6, multi-site)
+ * ---------------------------------------------
  * "Every night, compare Keystone roles with your permits and fix any difference."
+ * Done PER SITE: each site's Keystone role assignments are diffed against that
+ * site's active permits, in both directions (revoke stale, issue missing).
  *
- * Immediate revocation on role removal is already handled by the CADF
- * role_assignment.deleted event; this is the safety-net that catches drift from
- * missed/rearranged notifications, in BOTH directions:
- *   - a permit we hold that Keystone no longer backs  -> revoke
- *   - a Keystone assignment we are missing            -> issue
- *
- * The diff logic is pure and testable. The authoritative source of Keystone's
- * current assignments is fetched via fetchKeystoneRoleAssignments(), which is a
- * placeholder until Keystone API access is wired (see TODO).
+ * Immediate revocation on role removal is handled by the CADF handler; this is
+ * the drift safety-net. Keystone assignments come from each site's service
+ * account (keystoneApi); pure diff logic is testable with a provided snapshot.
  */
 
 const keyOf = (userId, projectId, role) => `${userId}|${projectId}|${role}`;
 
 /*
- * Reconcile against a snapshot of Keystone's ACTIVE role assignments.
- * assignments: [{ keystoneUserId, projectId, role }]  (role already name-resolved)
- * Returns a summary of what changed.
+ * Reconcile ONE site against a snapshot of its ACTIVE role assignments.
+ * assignments: [{ keystoneUserId, projectId, role }] (role already name-resolved)
  */
-export const reconcilePermits = async (assignments = []) => {
+export const reconcileSite = async (siteId, assignments = []) => {
     const desired = new Map();
     for (const a of assignments) {
         if (!a?.keystoneUserId || !a?.projectId || !a?.role) continue;
         desired.set(keyOf(a.keystoneUserId, a.projectId, a.role), a);
     }
 
-    const active = await listPermits({ status: "active" });
-    const activeKeys = new Set(
-        active.map((p) => keyOf(p.keystoneUserId, p.projectId, p.role))
-    );
+    const active = await listPermits({ siteId, status: "active" });
+    const activeKeys = new Set(active.map((p) => keyOf(p.keystoneUserId, p.projectId, p.role)));
 
     let revoked = 0;
     let issued = 0;
 
-    // Revoke permits no longer backed by a Keystone assignment.
     for (const p of active) {
-        const k = keyOf(p.keystoneUserId, p.projectId, p.role);
-        if (!desired.has(k)) {
+        if (!desired.has(keyOf(p.keystoneUserId, p.projectId, p.role))) {
             await revokePermit({
+                siteId,
                 keystoneUserId: p.keystoneUserId,
                 projectId: p.projectId,
                 role: p.role,
@@ -53,54 +46,53 @@ export const reconcilePermits = async (assignments = []) => {
         }
     }
 
-    // Issue permits for Keystone assignments we are missing.
     for (const [k, a] of desired) {
         if (!activeKeys.has(k)) {
             try {
-                await issuePermit({
-                    keystoneUserId: a.keystoneUserId,
-                    projectId: a.projectId,
-                    role: a.role
-                });
+                await issuePermit({ siteId, keystoneUserId: a.keystoneUserId, projectId: a.projectId, role: a.role });
                 issued++;
             } catch (err) {
-                console.warn(`[reconcile] could not issue ${k}: ${err.message}`);
+                console.warn(`[reconcile:${siteId}] could not issue ${k}: ${err.message}`);
             }
         }
     }
 
-    return { keystoneDesired: desired.size, activeBefore: active.length, revoked, issued };
+    return { siteId, keystoneDesired: desired.size, activeBefore: active.length, revoked, issued };
 };
 
 /*
- * Fetch Keystone's current role assignments via the Keystone API service account
- * (Mohsen fix 6): GET /v3/role_assignments with role IDs resolved through
- * GET /v3/roles. Returns null when the Keystone API is not configured, so the
- * scheduler safely skips.
- */
-export const fetchKeystoneRoleAssignments = async () => {
-    return fetchRoleAssignmentsApi();
-};
-
-/*
- * Run a reconcile: use a provided snapshot (tests/manual trigger) or fetch from
- * Keystone. Skips cleanly when no source is available.
+ * Run a reconcile. With a provided snapshot (tests/manual), entries are grouped
+ * by their siteId and each site reconciled. Otherwise every configured site is
+ * fetched from its Keystone and reconciled; sites with no API configured skip.
  */
 export const runReconcile = async (providedAssignments = null) => {
-    const assignments = providedAssignments ?? (await fetchKeystoneRoleAssignments());
+    const results = [];
 
-    if (!assignments) {
-        console.warn(
-            "[reconcile] Keystone role source not configured — skipping nightly " +
-            "reconcile (immediate CADF revocation remains active)."
-        );
-        return { skipped: true };
+    if (Array.isArray(providedAssignments)) {
+        const bySite = new Map();
+        for (const a of providedAssignments) {
+            if (!a?.siteId) continue;
+            if (!bySite.has(a.siteId)) bySite.set(a.siteId, []);
+            bySite.get(a.siteId).push(a);
+        }
+        for (const [siteId, list] of bySite) results.push(await reconcileSite(siteId, list));
+        if (results.length === 0) return { skipped: true, reason: "no siteId in provided assignments" };
+    } else {
+        let anyFetched = false;
+        for (const site of SITES) {
+            const assignments = await fetchRoleAssignmentsApi(site.site_id);
+            if (!assignments) continue; // API not configured for this site
+            anyFetched = true;
+            results.push(await reconcileSite(site.site_id, assignments));
+        }
+        if (!anyFetched) {
+            console.warn("[reconcile] no site Keystone API configured — skipping (CADF revocation still active).");
+            return { skipped: true };
+        }
     }
 
-    const summary = await reconcilePermits(assignments);
-    console.log(
-        `[reconcile] done — desired=${summary.keystoneDesired} ` +
-        `revoked=${summary.revoked} issued=${summary.issued}`
-    );
-    return summary;
+    for (const r of results) {
+        console.log(`[reconcile:${r.siteId}] desired=${r.keystoneDesired} revoked=${r.revoked} issued=${r.issued}`);
+    }
+    return { sites: results };
 };

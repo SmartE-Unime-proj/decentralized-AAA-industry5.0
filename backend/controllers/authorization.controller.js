@@ -64,13 +64,14 @@ const extractAuthzInput = (body = {}) => {
     const projectId =
         target.board_project ?? credentials.project_id ?? body.board_project ?? body.project_id;
     const action = target.iot_action ?? body.iot_action ?? body.action;
+    const siteId = target.site_id ?? credentials.site_id ?? body.site_id;
 
     let roles = credentials.roles ?? body.roles;
     if (typeof roles === "string") {
         roles = roles.split(",").map((s) => s.trim()).filter(Boolean);
     }
 
-    return { userId, projectId, action, roles };
+    return { siteId, userId, projectId, action, roles };
 };
 
 const authorizeKeystone = async (req, res) => {
@@ -79,21 +80,21 @@ const authorizeKeystone = async (req, res) => {
         res.type("text/plain").send(decision ? "True" : "False");
 
     try {
-        const { userId, projectId, action } = extractAuthzInput(req.body);
+        const { siteId, userId, projectId, action } = extractAuthzInput(req.body);
 
-        if (!userId || !projectId || !action) {
+        if (!siteId || !userId || !projectId || !action) {
             console.warn(
-                `[authz] missing fields user=${userId} project=${projectId} action=${action} -> deny`
+                `[authz] missing fields site=${siteId} user=${userId} project=${projectId} action=${action} -> deny`
             );
             // "Anything else means no." Test mode still replies True.
             return sendText(!DLT_ENFORCE);
         }
 
-        const allowed = await hasPermit({ userId, projectId, action });
+        const allowed = await hasPermit({ siteId, userId, projectId, action });
         const reply = DLT_ENFORCE ? allowed : true;
 
         console.log(
-            `[authz] user=${userId} project=${projectId} action=${action} ` +
+            `[authz] site=${siteId} user=${userId} project=${projectId} action=${action} ` +
             `decision=${allowed} reply=${reply} enforce=${DLT_ENFORCE} ${Date.now() - t0}ms`
         );
 

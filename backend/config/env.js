@@ -73,6 +73,35 @@ export const AUTHZ_ALLOWED_CIDRS = (process.env.AUTHZ_ALLOWED_CIDRS || "")
     .map((s) => s.trim())
     .filter(Boolean);
 
+// --- Multi-site (Mohsen): two Stack4Things sites, one gateway ---
+// SITES is a JSON array; each entry is one site with its own RabbitMQ + Keystone:
+//   [{ "site_id":"vm1",
+//      "rabbitmq_url":"amqp://openstack:pass@10.198.0.3:5672",
+//      "keystone_url":"http://10.198.0.3:5000/v3",
+//      "keystone_user":"dlt-svc","keystone_password":"...","keystone_project":"service" }]
+// If SITES is empty, we fall back to a single "default" site built from the legacy
+// RABBITMQ_URL / KEYSTONE_AUTH_URL so local dev + the demo keep working.
+export const SITES = (() => {
+    let sites = [];
+    try {
+        sites = JSON.parse(process.env.SITES || "[]");
+    } catch {
+        console.warn("[env] SITES is not valid JSON — ignoring.");
+        sites = [];
+    }
+    if (!Array.isArray(sites) || sites.length === 0) {
+        return [{
+            site_id: process.env.SITE_ID || "default",
+            rabbitmq_url: RABBITMQ_URL,   // legacy single-broker URL (assembled above)
+            keystone_url: process.env.KEYSTONE_AUTH_URL || "",
+            keystone_user: process.env.KEYSTONE_SVC_USERNAME || "",
+            keystone_password: process.env.KEYSTONE_SVC_PASSWORD || "",
+            keystone_project: process.env.KEYSTONE_SVC_PROJECT || ""
+        }];
+    }
+    return sites;
+})();
+
 // --- Keystone API (Mohsen fix 6): service account for dynamic role ID->name
 // resolution (GET /v3/roles) and the reconcile source (GET /v3/role_assignments).
 // All dormant until KEYSTONE_AUTH_URL is set.

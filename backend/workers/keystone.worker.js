@@ -25,14 +25,14 @@ export const registerKeystoneConsumer = () => {
             await channel.bindQueue(q.queue, KEYSTONE_EXCHANGE, KEYSTONE_ROUTING_KEY);
             return q.queue;
         },
-        onMessage: async (msg) => {
-            const result = await handleKeystoneNotification(msg.content);
+        onMessage: async (msg, { siteId }) => {
+            const result = await handleKeystoneNotification(msg.content, siteId);
             if (result?.ignored) {
-                console.log(`[keystone] ignored event ${result.eventType}`);
+                console.log(`[keystone:${siteId}] ignored event ${result.eventType}`);
             } else if (result?.skipped) {
-                console.warn(`[keystone] ${result.eventType} skipped: ${result.skipped}`);
+                console.warn(`[keystone:${siteId}] ${result.eventType} skipped: ${result.skipped}`);
             } else {
-                console.log(`[keystone] handled ${result.eventType}`, {
+                console.log(`[keystone:${siteId}] handled ${result.eventType}`, {
                     ...result,
                     eventType: undefined
                 });

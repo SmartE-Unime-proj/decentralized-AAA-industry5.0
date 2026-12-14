@@ -33,10 +33,11 @@ export const getIssuerDid = async () => {
  * Idempotent: identity.user.created arriving twice yields one DID/row, and a
  * role_assignment that arrives before user.created still gets a DID.
  */
-export const getOrCreateUserDid = async (keystoneUserId) => {
+export const getOrCreateUserDid = async (siteId, keystoneUserId) => {
+    if (!siteId) throw new Error("siteId is required");
     if (!keystoneUserId) throw new Error("keystoneUserId is required");
 
-    const existing = await KeystoneUser.findOne({ keystoneUserId });
+    const existing = await KeystoneUser.findOne({ siteId, keystoneUserId });
     if (existing) {
         // Re-create event re-activates a previously stopped user.
         if (existing.status !== "active") {
@@ -47,9 +48,10 @@ export const getOrCreateUserDid = async (keystoneUserId) => {
         return existing.did;
     }
 
+    // Alias is scoped by site (user IDs are only unique within one Keystone).
     // Create the Veramo DID, recovering gracefully if a concurrent handler won
     // the race and already created the alias.
-    const alias = `keystone-user-${keystoneUserId}`;
+    const alias = `keystone-${siteId}-${keystoneUserId}`;
     let did;
     try {
         const identity = await agent.didManagerCreate({
@@ -67,7 +69,7 @@ export const getOrCreateUserDid = async (keystoneUserId) => {
 
     // Atomic upsert so two concurrent inserts can't violate the unique index.
     const doc = await KeystoneUser.findOneAndUpdate(
-        { keystoneUserId },
+        { siteId, keystoneUserId },
         { $setOnInsert: { did, status: "active" } },
         { new: true, upsert: true, setDefaultsOnInsert: true }
     );
@@ -81,16 +83,16 @@ export const getOrCreateUserDid = async (keystoneUserId) => {
  * the caller also revokes the user's permits via revokeAllForUser.
  * Returns the did (or null if the user was unknown).
  */
-export const stopUser = async (keystoneUserId) => {
+export const stopUser = async (siteId, keystoneUserId) => {
     const user = await KeystoneUser.findOneAndUpdate(
-        { keystoneUserId, status: "active" },
+        { siteId, keystoneUserId, status: "active" },
         { $set: { status: "stopped", stoppedAt: new Date() } },
         { new: true }
     );
     return user?.did ?? null;
 };
 
-export const getUserDid = async (keystoneUserId) => {
-    const user = await KeystoneUser.findOne({ keystoneUserId });
+export const getUserDid = async (siteId, keystoneUserId) => {
+    const user = await KeystoneUser.findOne({ siteId, keystoneUserId });
     return user?.did ?? null;
 };

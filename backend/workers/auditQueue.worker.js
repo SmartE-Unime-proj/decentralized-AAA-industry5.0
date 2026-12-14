@@ -20,12 +20,12 @@ export const registerAuditQueueConsumer = () => {
             await channel.assertQueue(S4T_AUDIT_QUEUE, { durable: true });
             return S4T_AUDIT_QUEUE;
         },
-        onMessage: async (msg) => {
-            const { inserted, leafHash } = await ingestRawAuditEvent(msg.content);
+        onMessage: async (msg, { siteId }) => {
+            const { inserted, leafHash } = await ingestRawAuditEvent(msg.content, siteId);
             if (inserted) {
-                console.log(`[s4t.audit] stored event leaf=${leafHash.slice(0, 12)}…`);
+                console.log(`[s4t.audit:${siteId}] stored event leaf=${leafHash.slice(0, 12)}…`);
             } else {
-                console.log(`[s4t.audit] duplicate ignored leaf=${leafHash.slice(0, 12)}…`);
+                console.log(`[s4t.audit:${siteId}] duplicate ignored leaf=${leafHash.slice(0, 12)}…`);
             }
         }
     });

@@ -31,7 +31,7 @@ pub(){ node "$SCRIPT_DIR/publish.mjs" "$@"; }
 mq(){ docker exec "$MONGO" mongosh factory_db --quiet --eval "$1"; }
 authz(){ # args: project action user  -> prints reply + timing
   local t; t=$(curl -s -o /tmp/_az -w "%{time_total}" -X POST "$API/api/authorization/keystone" \
-        -d "board_project=$1&iot_action=$2&user_id=$3");
+        -d "site_id=default&board_project=$1&iot_action=$2&user_id=$3");
   printf "%s  ${DIM}(%ss)${R}\n" "$(cat /tmp/_az)" "$t"; }
 
 RUN="demo$RANDOM"; USER="$RUN-user"; PROJ="$RUN-proj"

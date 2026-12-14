@@ -1,40 +1,37 @@
-import {
-    KEYSTONE_AUTH_URL,
-    KEYSTONE_SVC_USERNAME,
-    KEYSTONE_SVC_PASSWORD,
-    KEYSTONE_SVC_PROJECT,
-    KEYSTONE_SVC_USER_DOMAIN,
-    KEYSTONE_SVC_PROJECT_DOMAIN
-} from "../config/env.js";
+import { SITES } from "../config/env.js";
 
 /*
- * Keystone API client   (Mohsen fix 6)
- * ------------------------------------
- * Uses a Keystone service account to:
- *   - resolve role ID -> name dynamically via GET /v3/roles (IDs differ per
- *     install, so no fixed list), and
+ * Keystone API client — PER SITE (Mohsen: two sites, one service account each).
+ * ---------------------------------------------------------------------------
+ * For each site, uses that site's Keystone URL + service account to:
+ *   - resolve role ID -> name via GET /v3/roles (IDs differ per install), and
  *   - provide the reconcile source via GET /v3/role_assignments.
  *
- * Entirely dormant until KEYSTONE_AUTH_URL (+ service creds) are set — every
- * exported function no-ops/returns null so the gateway runs the same locally.
- * Untested against a live Keystone yet (needs the service account from Mohsen);
- * follows the standard Keystone v3 password-auth + API shapes.
+ * Dormant per-site until that site's keystone_url + service creds are set, so the
+ * gateway runs the same locally. Untested against a live Keystone yet (needs the
+ * service accounts); follows standard Keystone v3 password auth + API shapes.
  */
 
-const base = KEYSTONE_AUTH_URL.replace(/\/+$/, ""); // e.g. http://keystone:5000/v3
 const ROLE_TTL_MS = 10 * 60 * 1000;
+const state = new Map(); // site_id -> { token, tokenExpiresAt, roleMap, roleMapAt }
 
-let token = null;
-let tokenExpiresAt = 0;
-let roleMap = null;          // { roleId: roleName }
-let roleMapAt = 0;
+const siteCfg = (siteId) => SITES.find((s) => s.site_id === siteId);
 
-export const isKeystoneApiConfigured = () =>
-    Boolean(base && KEYSTONE_SVC_USERNAME && KEYSTONE_SVC_PASSWORD && KEYSTONE_SVC_PROJECT);
+const isConfigured = (site) =>
+    Boolean(site && site.keystone_url && site.keystone_user && site.keystone_password && site.keystone_project);
 
-// Fetch (or reuse) a project-scoped token.
-const getToken = async () => {
-    if (token && Date.now() < tokenExpiresAt - 30000) return token;
+export const isKeystoneApiConfigured = (siteId) => isConfigured(siteCfg(siteId));
+
+const st = (siteId) => {
+    if (!state.has(siteId)) state.set(siteId, { token: null, tokenExpiresAt: 0, roleMap: null, roleMapAt: 0 });
+    return state.get(siteId);
+};
+
+const base = (site) => site.keystone_url.replace(/\/+$/, "");
+
+const getToken = async (site) => {
+    const s = st(site.site_id);
+    if (s.token && Date.now() < s.tokenExpiresAt - 30000) return s.token;
 
     const body = {
         auth: {
@@ -42,71 +39,73 @@ const getToken = async () => {
                 methods: ["password"],
                 password: {
                     user: {
-                        name: KEYSTONE_SVC_USERNAME,
-                        domain: { name: KEYSTONE_SVC_USER_DOMAIN },
-                        password: KEYSTONE_SVC_PASSWORD
+                        name: site.keystone_user,
+                        domain: { name: site.keystone_user_domain || "Default" },
+                        password: site.keystone_password
                     }
                 }
             },
             scope: {
                 project: {
-                    name: KEYSTONE_SVC_PROJECT,
-                    domain: { name: KEYSTONE_SVC_PROJECT_DOMAIN }
+                    name: site.keystone_project,
+                    domain: { name: site.keystone_project_domain || "Default" }
                 }
             }
         }
     };
 
-    const res = await fetch(`${base}/auth/tokens`, {
+    const res = await fetch(`${base(site)}/auth/tokens`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
     });
-    if (!res.ok) throw new Error(`Keystone auth failed: ${res.status}`);
+    if (!res.ok) throw new Error(`Keystone auth failed (${site.site_id}): ${res.status}`);
 
-    token = res.headers.get("X-Subject-Token");
+    s.token = res.headers.get("X-Subject-Token");
     const data = await res.json().catch(() => ({}));
-    tokenExpiresAt = data?.token?.expires_at
-        ? Date.parse(data.token.expires_at)
-        : Date.now() + 30 * 60 * 1000;
-    return token;
+    s.tokenExpiresAt = data?.token?.expires_at ? Date.parse(data.token.expires_at) : Date.now() + 30 * 60 * 1000;
+    return s.token;
 };
 
-const apiGet = async (path) => {
-    const t = await getToken();
-    const res = await fetch(`${base}${path}`, { headers: { "X-Auth-Token": t } });
-    if (!res.ok) throw new Error(`Keystone GET ${path} failed: ${res.status}`);
+const apiGet = async (site, path) => {
+    const token = await getToken(site);
+    const res = await fetch(`${base(site)}${path}`, { headers: { "X-Auth-Token": token } });
+    if (!res.ok) throw new Error(`Keystone GET ${path} failed (${site.site_id}): ${res.status}`);
     return res.json();
 };
 
-// role ID -> name map (cached), from GET /v3/roles.
-export const getRoleIdNameMap = async () => {
-    if (roleMap && Date.now() - roleMapAt < ROLE_TTL_MS) return roleMap;
-    const data = await apiGet("/roles");
-    roleMap = Object.fromEntries((data.roles || []).map((r) => [r.id, r.name]));
-    roleMapAt = Date.now();
-    return roleMap;
+// role ID -> name map for a site (cached), from GET /v3/roles.
+export const getRoleIdNameMap = async (siteId) => {
+    const site = siteCfg(siteId);
+    if (!isConfigured(site)) return {};
+    const s = st(siteId);
+    if (s.roleMap && Date.now() - s.roleMapAt < ROLE_TTL_MS) return s.roleMap;
+    const data = await apiGet(site, "/roles");
+    s.roleMap = Object.fromEntries((data.roles || []).map((r) => [r.id, r.name]));
+    s.roleMapAt = Date.now();
+    return s.roleMap;
 };
 
-// Resolve one role ID to its name, or null if unknown / API not configured.
-export const resolveRoleNameApi = async (roleId) => {
-    if (!isKeystoneApiConfigured()) return null;
+// Resolve one role ID to its name for a site, or null.
+export const resolveRoleNameApi = async (siteId, roleId) => {
+    if (!isKeystoneApiConfigured(siteId)) return null;
     try {
-        const map = await getRoleIdNameMap();
+        const map = await getRoleIdNameMap(siteId);
         return map[roleId] || null;
     } catch (err) {
-        console.warn(`[keystoneApi] role resolve failed: ${err.message}`);
+        console.warn(`[keystoneApi:${siteId}] role resolve failed: ${err.message}`);
         return null;
     }
 };
 
-// Current role assignments as [{ keystoneUserId, projectId, role(name) }].
-// Returns null if the API is not configured (reconcile then skips).
-export const fetchRoleAssignmentsApi = async () => {
-    if (!isKeystoneApiConfigured()) return null;
+// Current role assignments for a site as [{ siteId, keystoneUserId, projectId, role }].
+// Returns null if that site's Keystone API is not configured.
+export const fetchRoleAssignmentsApi = async (siteId) => {
+    const site = siteCfg(siteId);
+    if (!isConfigured(site)) return null;
     const [assignmentsData, map] = await Promise.all([
-        apiGet("/role_assignments"),
-        getRoleIdNameMap()
+        apiGet(site, "/role_assignments"),
+        getRoleIdNameMap(siteId)
     ]);
     const out = [];
     for (const a of assignmentsData.role_assignments || []) {
@@ -114,7 +113,7 @@ export const fetchRoleAssignmentsApi = async () => {
         const projectId = a.scope?.project?.id;
         const roleName = map[a.role?.id];
         if (keystoneUserId && projectId && roleName) {
-            out.push({ keystoneUserId, projectId, role: roleName });
+            out.push({ siteId, keystoneUserId, projectId, role: roleName });
         }
     }
     return out;
