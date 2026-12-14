@@ -48,15 +48,18 @@ export const getProofForLeaf = async (leaf) => {
         [batchId]
     );
 
+    // `leaf` param is the record/dedup hash (sha256(raw)) = the leafHash column.
+    // The TREE leaf is the RFC-6962 leaf sha256(0x00 || raw), computed via leafOf.
     const leaves = events.map(leafOf);
-    const index = leaves.indexOf(leaf);
+    const treeLeaf = leafOf(ev);
+    const index = leaves.indexOf(treeLeaf);
     if (index === -1) {
         return { found: false, reason: "leaf not found within its batch (inconsistency)" };
     }
 
     const merkleRoot = generateMerkleRoot(events);
     const proof = generateMerkleProof(leaves, index);
-    const proofValid = verifyProof(leaf, proof, merkleRoot);
+    const proofValid = verifyProof(treeLeaf, proof, merkleRoot);
 
     const chain = await MerkleChain.findOne({ batchId }).lean();
 
@@ -74,12 +77,13 @@ export const getProofForLeaf = async (leaf) => {
 
     return {
         found: true,
-        leaf,
+        recordHash: leaf,                      // sha256(raw) — the lookup/dedup key
+        leaf: treeLeaf,                        // RFC-6962 tree leaf sha256(0x00||raw)
         batchId,
         index,
         leafCount: leaves.length,
 
-        // 1. inclusion
+        // 1. inclusion (verifier: sha256(0x00||entry) -> climb sha256(0x01||l||r) -> merkleRoot)
         merkleRoot,
         proof,                                 // [{ position, hash }] leaf → merkleRoot
 
