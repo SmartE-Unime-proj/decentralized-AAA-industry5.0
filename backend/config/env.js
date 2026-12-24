@@ -130,3 +130,24 @@ export const KEYSTONE_ROLE_ID_MAP = (() => {
         return {};
     }
 })();
+
+// --- item 7: role -> IoTronic/Twin action map, overridable WITHOUT code changes
+// (Mohsen: "design the role map so new action names can be added without code
+// changes"). JSON object of { "<roleName>": ["Action1", "Action2", ...] }. Each
+// role listed here REPLACES that role's built-in action set (and a brand-new role
+// name simply adds it); any action name that appears here automatically becomes a
+// "known" action. So new roles (e.g. twin_operator variants) or new action names
+// (e.g. TwinWritePrediction, once the professor confirms the role) are added by
+// editing this env var and restarting — no code edit.
+//   ROLE_ACTION_MAP='{"twin_operator":["TwinSetDesired","TwinClearDesired","TwinWritePrediction"]}'
+export const ROLE_ACTION_MAP = (() => {
+    try {
+        const m = JSON.parse(process.env.ROLE_ACTION_MAP || "{}");
+        if (m && typeof m === "object" && !Array.isArray(m)) return m;
+        console.warn("[env] ROLE_ACTION_MAP must be a JSON object — ignoring.");
+        return {};
+    } catch {
+        console.warn("[env] ROLE_ACTION_MAP is not valid JSON — ignoring.");
+        return {};
+    }
+})();

@@ -5,6 +5,7 @@
  * Usage:
  *   node publish.mjs keystone <event_type> <payloadJSON>
  *   node publish.mjs s4t <count> <dup|nodup> <runId>
+ *   node publish.mjs s4ttwin <runId>        # digital-twin audit records (twin.*)
  */
 import amqp from "amqplib";
 
@@ -42,6 +43,19 @@ if (cmd === "keystone") {
         ch.sendToQueue("s4t.audit", Buffer.from(mk(i)));
     }
     console.log(`  published ${count} s4t.audit messages${dup ? " (+1 duplicate of #1)" : ""}`);
+} else if (cmd === "s4ttwin") {
+    // Digital-twin audit records as Mohsen described them: they arrive on
+    // s4t.audit and must be stored + anchored like board actions.
+    const run = rest[0] || "r";
+    await ch.assertQueue("s4t.audit", { durable: true });
+    const events = [
+        { event_type: "desired.set",      twin_id: "tw-demo", key: "temp", value: 21, run },
+        { event_type: "desired.clear",    twin_id: "tw-demo", key: "temp", run },
+        { event_type: "prediction.write", twin_id: "tw-demo", model: "lr-1", value: 0.87, run },
+        { event_type: "twin.update",      twin_id: "tw-demo", source: "ditto", run }
+    ];
+    for (const e of events) ch.sendToQueue("s4t.audit", Buffer.from(JSON.stringify(e)));
+    console.log(`  published ${events.length} twin audit records (desired.set, desired.clear, prediction.write, twin.update)`);
 }
 
 await sleep(400);
