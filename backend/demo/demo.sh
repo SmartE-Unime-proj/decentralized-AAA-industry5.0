@@ -110,15 +110,17 @@ step "publish 100 audit events to trip the size trigger"
 pub s4t 100 nodup "$RUN-batch"
 step "waiting for the autobatch worker to close a 100-event batch (polls ~10s) …"
 root=""
+# The worker closes batches on the 60s timer too, so 100 events may land across a
+# couple of signed batches — count the total events chained, not a single batch.
 for i in $(seq 1 25); do
-  root=$(mq "const b=db.merklechains.findOne({eventCount:{\$gte:100}},{currentRoot:1,eventCount:1,batchId:1,_id:0}); print(b?('  batch='+b.batchId+'  events='+b.eventCount+'  root='+b.currentRoot.slice(0,24)+'…'):'')" 2>/dev/null | tr -d '\r')
+  root=$(mq "let s=0,c=0; db.merklechains.find({},{eventCount:1}).forEach(b=>{s+=b.eventCount;c++}); print(s>=100?('  '+c+' batch(es) closed automatically — '+s+' events chained + signed'):'')" 2>/dev/null | tr -d '\r')
   [ -n "${root// }" ] && break; sleep 2
 done
 if [ -n "${root// }" ]; then
   echo "$root"
-  ok "batch closed automatically, Merkle root chained + signed (sync worker anchors it to Sepolia)"
+  ok "batches closed automatically, Merkle roots chained + signed (sync worker anchors them to Sepolia)"
 else
-  no "100-event batch not observed yet (it still closes on the 60s timer)"
+  no "100 events not observed as batched yet"
 fi
 pause
 
@@ -132,7 +134,7 @@ ok "immediate deny after role removal"
 echo
 step "nightly reconcile (shown via manual trigger) with Keystone's truth re-granting the role"
 curl -s -X POST "$API/api/permit/reconcile" -H 'Content-Type: application/json' \
-  -d "{\"assignments\":[{\"keystoneUserId\":\"$USER\",\"projectId\":\"$PROJ\",\"role\":\"admin_iot_project\"}]}" | pp
+  -d "{\"assignments\":[{\"siteId\":\"default\",\"keystoneUserId\":\"$USER\",\"projectId\":\"$PROJ\",\"role\":\"admin_iot_project\"}]}" | pp
 sleep 0.5
 printf "  check after reconcile (PluginInject) → "; authz "$PROJ" PluginInject "$USER"
 ok "reconcile heals drift in both directions (revoke missing / re-issue present)"
