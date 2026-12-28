@@ -15,6 +15,7 @@ import { registerKeystoneConsumer } from "./workers/keystone.worker.js";
 import { agent } from "./agent.js";
 import { registerIdentity, approveIdentity } from "./services/identity.service.js";
 import { addTrustedIssuer, getTrustedIssuers } from "./services/trust.service.js";
+import { anchorRulesetSnapshot } from "./services/policyRuleset.service.js";
 
 // On first Docker startup the JSON store is empty — create a platform admin DID
 // so the dashboard always has at least one active operator to issue VCs with.
@@ -92,6 +93,11 @@ await connectMongoDB();
 await connectSQLite();
 await bootstrapAdminDid();
 await warnIfAdminGuardDisabled();
+
+// Accountability: record the authorization ruleset in force (per site) so it is
+// anchored on-chain. Deduped by content, so it only produces a record when the
+// ruleset actually changes (Mansur's point).
+await anchorRulesetSnapshot();
 
 // Sepolia anchoring worker (unchanged).
 startSyncWorker();

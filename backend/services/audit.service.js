@@ -69,6 +69,40 @@ const createAuthenticateEvent = async ({ userId, outcome, rawBuffer, siteId = nu
 };
 
 
+/*
+ * Accountability for the AUTHORIZATION RULESET itself (Mansur's point): record the
+ * effective role->action map so it is anchored on-chain like every other audit
+ * record. The leaf is sha256(rawBuffer) where rawBuffer is a DETERMINISTIC snapshot
+ * (site_id + ruleset hash + canonical rules — no timestamp), so:
+ *   - an unchanged ruleset at every restart yields the SAME leafHash => INSERT OR
+ *     IGNORE dedups it (no spam, no extra Sepolia tx),
+ *   - a changed ruleset yields a new leaf => one new record, carried by the normal
+ *     Merkle batch -> root -> Sepolia pipeline (no per-change transaction),
+ *   - each site records under its own site_id, so a divergence between sites shows
+ *     up as different anchored hashes.
+ * Returns { inserted, leafHash }.
+ */
+const createPolicyRulesetEvent = async ({ siteId, rawBuffer }) => {
+    const db = getDB();
+
+    const leafHash = sha256Hex(rawBuffer);
+    const rawB64 = Buffer.from(rawBuffer).toString("base64");
+    const timestamp = new Date().toISOString();
+
+    const result = await db.run(
+        `
+        INSERT OR IGNORE INTO events
+            (action, timestamp, status, source, rawPayload, leafHash, site_id)
+        VALUES
+            ('policy.ruleset', ?, 'PENDING', 'gateway.policy', ?, ?, ?)
+        `,
+        [timestamp, rawB64, leafHash, siteId]
+    );
+
+    return { inserted: result.changes > 0, leafHash };
+};
+
+
 const createAuditEvent = async ({
     operatorDid,
     deviceDid,
@@ -166,6 +200,7 @@ export {
     createAuditEvent,
     ingestRawAuditEvent,
     createAuthenticateEvent,
+    createPolicyRulesetEvent,
     getPendingEvents,
     getAllEvents
 };

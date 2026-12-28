@@ -25,6 +25,7 @@
  * becomes a "known" action. So new action names (e.g. TwinWritePrediction) or new
  * roles are added by editing that env var and restarting — no edit to this file.
  */
+import crypto from "crypto";
 import { ROLE_ACTION_MAP } from "./env.js";
 
 export const IOT_ACTION_GROUPS = {
@@ -91,3 +92,19 @@ export const actionsForRoles = (roles = []) =>
 export const knownRoles = () => Object.keys(ROLE_ACTIONS);
 
 export const isKnownRole = (role) => Object.prototype.hasOwnProperty.call(ROLE_ACTIONS, role);
+
+// The effective role->action map in a CANONICAL form (role names sorted, each
+// action list sorted) so its JSON serialization is deterministic — the same
+// ruleset always hashes to the same value, across restarts and across nodes.
+export const effectiveRuleset = () => {
+    const roles = {};
+    for (const role of Object.keys(ROLE_ACTIONS).sort()) {
+        roles[role] = [...ROLE_ACTIONS[role]].sort();
+    }
+    return roles;
+};
+
+// sha256 of the canonical ruleset. A given set of role->action rules always
+// produces this same hash; it changes only when the rules themselves change.
+export const rulesetHash = () =>
+    crypto.createHash("sha256").update(JSON.stringify(effectiveRuleset())).digest("hex");
