@@ -149,20 +149,44 @@ const resolveNetworkIncident = async () => {
 
     } catch (error) {
 
-        incident.blockchainStatus =
-            "WAITING_RETRY";
-
-        incident.lastBlockchainError =
+        const msg =
             error.shortMessage ||
             error.reason ||
-            error.message;
+            error.message ||
+            "UNKNOWN";
 
+        incident.blockchainRetries = (incident.blockchainRetries || 0) + 1;
+        incident.lastBlockchainError = msg;
+
+        // A permanent contract error (e.g. NOT_AUTHORIZED_LOGGER — this node's
+        // wallet isn't an authorized logger) will never succeed; a transient RPC
+        // error might, so retry a few times first. Either way, the incident MARKER
+        // must never block the local-chain MERGE (the audit data roots anchor on a
+        // different, unrestricted contract). So close the incident best-effort and
+        // let the worker proceed to merge.
+        const permanent = /revert|not_?authoriz|unauthoriz/i.test(msg);
+
+        if (permanent || incident.blockchainRetries >= 3) {
+            incident.status = "CLOSED";
+            incident.blockchainStatus = "MARKER_SKIPPED";
+            incident.resolvedAt = new Date();
+            await incident.save();
+            activeIncident = null;
+
+            console.warn(
+                `[incident] marker not anchored (${msg}) after ` +
+                `${incident.blockchainRetries} attempt(s) — closing best-effort so ` +
+                `the local chain can still merge and anchor its data roots.`
+            );
+
+            // Truthy return => the worker continues to the local-chain merge.
+            return incident;
+        }
+
+        incident.blockchainStatus = "WAITING_RETRY";
         await incident.save();
 
-        console.error(
-            "Network incident blockchain sync failed:",
-            incident.lastBlockchainError
-        );
+        console.error("Network incident blockchain sync failed (will retry):", msg);
 
         // Incident OPEN rahega taa ke worker retry kare
         return null;

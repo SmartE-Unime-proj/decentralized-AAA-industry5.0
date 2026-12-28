@@ -1,7 +1,10 @@
 import {
     createAuditEvent,
-    getPendingEvents
+    getPendingEvents,
+    getAllEvents
 } from "../services/audit.service.js";
+
+import { getProofForLeaf } from "../services/auditProof.service.js";
 
 
 
@@ -110,10 +113,36 @@ const pendingEvents = async(req,res)=>{
 
 
 
+const allEvents = async(req,res)=>{
+    try{
+        const events = await getAllEvents();
+        res.json(events);
+    }catch(error){
+        res.status(500).json({ error:error.message });
+    }
+};
+
+
+// item 8: GET /api/audit/proof?leaf=...
+const proof = async (req, res) => {
+    try {
+        const leaf = req.query.leaf;
+        if (!leaf) {
+            return res.status(400).json({ error: "leaf query parameter is required" });
+        }
+        const result = await getProofForLeaf(leaf);
+        if (!result.found) {
+            return res.status(404).json(result);
+        }
+        res.json(result);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
 export {
-
     createEvent,
-
-    pendingEvents
-
+    pendingEvents,
+    allEvents,
+    proof
 };

@@ -57,9 +57,19 @@ const networkIncidentSchema = new mongoose.Schema(
             enum: [
                 "WAITING",
                 "WAITING_RETRY",
-                "CONFIRMED"
+                "CONFIRMED",
+                // marker could not be anchored (e.g. this node's wallet is not an
+                // authorized logger on the NetworkIncident contract) — the incident
+                // is closed best-effort so the local chain can still merge.
+                "MARKER_SKIPPED"
             ],
             default: "WAITING"
+        },
+
+        // how many times anchoring the incident marker has failed
+        blockchainRetries: {
+            type: Number,
+            default: 0
         },
 
         /*

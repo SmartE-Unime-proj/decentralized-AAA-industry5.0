@@ -1,23 +1,11 @@
 import express from "express";
 
 import {
-    createBatch
-} from "../services/batch.service.js";
-
-
-import {
-    generateMerkleRoot
-} from "../services/merkle.service.js";
-
-
-import {
-    createChainedRoot,
     verifyChain
 } from "../services/merkleChain.service.js";
 
 
 import {
-    createLocalChainedRoot,
     verifyLocalChain,
     getTamperedLocalBlocks,
     inspectLocalBlock,
@@ -28,202 +16,33 @@ import {
 
 
 import {
-    createNetworkIncident
-} from "../services/networkIncident.service.js";
-
-
-import {
     provider
 } from "../blockchain/contract.config.js";
 
 
-import NetworkIncident from "../models/NetworkIncident.js";
+import { closeBatch } from "../services/batchClose.service.js";
+
+
+import { requireAdminToken } from "../middleware/adminAuth.js";
 
 
 const router = express.Router();
 
 
 
-/*
- * Live network check.
- *
- * We do NOT rely only on an existing OPEN incident in the DB,
- * because the worker detects outages on a 10s cycle and a batch
- * can be created in the gap before the incident is registered.
- * Instead we ping the RPC directly at block-creation time.
- *
- * Returns true if the RPC is reachable, false otherwise.
- */
-const isNetworkUp = async () => {
-
+router.get("/create", async (req, res) => {
+    // item 3: batching is automatic (autobatch worker). This route is kept as a
+    // manual override for debugging and delegates to the shared closeBatch service.
     try {
-
-        await provider.getBlockNumber();
-
-        return true;
-
+        const result = await closeBatch(10);
+        if (!result.closed) {
+            return res.json({ message: result.reason });
+        }
+        res.json(result);
     } catch (error) {
-
-        return false;
-
-    }
-
-};
-
-
-
-router.get("/create", async(req,res)=>{
-
-    try{
-
-
-        const batch =
-            await createBatch(10);
-
-
-
-        if(!batch){
-
-            return res.json({
-
-                message:
-                "No pending events"
-
-            });
-
-        }
-
-
-
-        const root =
-            generateMerkleRoot(
-                batch.events
-            );
-
-
-
-        /*
-         * Decide where the block goes based on the LIVE network
-         * state, not just the DB incident flag.
-         */
-        const networkUp =
-            await isNetworkUp();
-
-
-        if(!networkUp){
-
-            /*
-             * Network is down. Make sure an incident exists so the
-             * local block can reference it, then stage the block on
-             * the LOCAL chain.
-             */
-            let openIncident =
-                await NetworkIncident.findOne({
-                    status: "OPEN"
-                });
-
-            if(!openIncident){
-
-                openIncident =
-                    await createNetworkIncident(
-                        "RPC_CONNECTION_FAILED"
-                    );
-
-            }
-
-
-            const incidentId =
-                openIncident
-                ? openIncident.incidentId
-                : null;
-
-
-            const localBlock =
-                await createLocalChainedRoot({
-                    merkleRoot: root,
-                    eventCount: batch.events.length,
-                    batchId: batch.batchId,
-                    incidentId
-                });
-
-            return res.json({
-
-                chain: "LOCAL",
-
-                note:
-                "Network down — block staged on local chain, " +
-                "will be verified and merged on recovery.",
-
-                incidentId,
-
-                batchId:
-                batch.batchId,
-
-                merkleRoot:
-                root,
-
-                localBlock
-
-            });
-
-        }
-
-
-
-        /*
-         * Network is up — normal path, block goes to the main chain.
-         */
-        const chained =
-            await createChainedRoot(
-
-                root,
-
-                batch.events.length,
-
-                batch.batchId
-
-            );
-
-
-
-        res.json({
-
-            chain: "MAIN",
-
-            batchId:
-            batch.batchId,
-
-
-            batch:
-            batch.events,
-
-
-            merkleRoot:
-            root,
-
-
-            chainedRoot:
-            chained
-
-        });
-
-
-
-    }catch(error){
-
         console.error(error);
-
-
-        res.status(500).json({
-
-            error:
-            error.message
-
-        });
-
+        res.status(500).json({ error: error.message });
     }
-
-
 });
 
 
@@ -433,7 +252,7 @@ router.get("/local/:batchId/inspect", async (req, res) => {
  *
  * Resolve blocks in chronological order — block N before block N+1.
  */
-router.post("/local/:batchId/recover", async (req, res) => {
+router.post("/local/:batchId/recover", requireAdminToken, async (req, res) => {
 
     try {
 
@@ -469,7 +288,7 @@ router.post("/local/:batchId/recover", async (req, res) => {
  * a forensic record. Use when the admin has reviewed the tampered
  * data and consciously chooses not to recover it.
  */
-router.post("/local/:batchId/acknowledge", async (req, res) => {
+router.post("/local/:batchId/acknowledge", requireAdminToken, async (req, res) => {
 
     try {
 
@@ -505,7 +324,7 @@ router.post("/local/:batchId/acknowledge", async (req, res) => {
  * forensic record. Use when recovery is not possible (e.g. SQLite
  * events also missing) or the admin decides not to anchor it.
  */
-router.post("/local/:batchId/discard", async (req, res) => {
+router.post("/local/:batchId/discard", requireAdminToken, async (req, res) => {
 
     try {
 

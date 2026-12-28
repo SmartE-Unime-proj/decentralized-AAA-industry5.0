@@ -11,7 +11,7 @@ const connectSQLite = async()=>{
     db = await open({
 
         filename:
-        "./audit.db",
+        process.env.SQLITE_PATH || "./audit.db",
 
         driver:
         sqlite3.Database
@@ -42,11 +42,44 @@ const connectSQLite = async()=>{
 
             batchId TEXT,
 
-            txHash TEXT
+            txHash TEXT,
+
+            -- item 2: raw audit-queue ingestion
+            -- rawPayload: the message bytes exactly as they arrived (base64) — never rebuilt
+            -- leafHash:   sha256(raw bytes), the Merkle leaf; UNIQUE => same message twice = one event
+            -- source:     'action' (structured) | 's4t.audit' (raw) | 'keystone.authenticate'
+            rawPayload TEXT,
+
+            leafHash TEXT,
+
+            source TEXT DEFAULT 'action',
+
+            -- which Stack4Things site this event came from (multi-site)
+            site_id TEXT
 
         )
 
     `);
+
+    // Older DBs created before these columns existed — add them if missing.
+    for (const col of [
+        "rawPayload TEXT",
+        "leafHash TEXT",
+        "source TEXT DEFAULT 'action'",
+        "site_id TEXT"
+    ]) {
+        try {
+            await db.exec(`ALTER TABLE events ADD COLUMN ${col}`);
+        } catch (e) {
+            // "duplicate column name" => already present; ignore.
+        }
+    }
+
+    // Idempotency: one row per distinct raw message. SQLite treats multiple NULLs as
+    // distinct, so pre-existing structured events (leafHash NULL) never collide.
+    await db.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_events_leafHash ON events(leafHash)`
+    );
 
     await db.exec(`
 

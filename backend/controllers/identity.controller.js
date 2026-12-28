@@ -1,8 +1,11 @@
 import {
     registerIdentity,
     getAllIdentities,
-    approveIdentity
+    approveIdentity,
+    getIdentityByName,
+    getIdentityByMarker
 } from "../services/identity.service.js";
+import { agent } from "../agent.js";
 import {
     addTrustedIssuer,
     getTrustedIssuersDetail,
@@ -19,7 +22,9 @@ const register = async (req,res)=>{
         const {
             alias,
             type,
-            allowedActions=[]
+            allowedActions=[],
+            siteId,
+            family
         } = req.body;
 
 
@@ -44,7 +49,9 @@ const register = async (req,res)=>{
             await registerIdentity({
                 alias,
                 type,
-                allowedActions
+                allowedActions,
+                siteId,
+                family
             });
 
 
@@ -164,6 +171,42 @@ const getCachedKeys = async (req, res) => {
     }
 };
 
+const getByName = async (req, res) => {
+    try {
+        const { alias } = req.query;
+        if (!alias) return res.status(400).json({ error: "alias query param required" });
+        const identity = await getIdentityByName(alias);
+        if (!identity) return res.status(404).json({ error: "Identity not found" });
+        res.json(identity);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
+// Returns the first DID this agent actually manages — used by the dashboard
+// to set adminDid to a DID whose private key exists in the local JSON store.
+const getAgentDid = async (req, res) => {
+    try {
+        const dids = await agent.didManagerFind();
+        if (dids.length === 0) return res.status(404).json({ error: "No agent DIDs found" });
+        res.json({ did: dids[0].did });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
+const getByMarker = async (req, res) => {
+    try {
+        const { marker, site, family } = req.query;
+        if (!marker) return res.status(400).json({ error: "marker query param required" });
+        const identity = await getIdentityByMarker(marker, site, family);
+        if (!identity) return res.status(404).json({ error: "Device not found for marker " + marker });
+        res.json(identity);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
 export {
     register,
     getAll,
@@ -171,5 +214,8 @@ export {
     addTrust,
     getTrust,
     cacheRootKey,
-    getCachedKeys
+    getCachedKeys,
+    getAgentDid,
+    getByName,
+    getByMarker
 };

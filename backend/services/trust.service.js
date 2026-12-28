@@ -1,5 +1,5 @@
 import IdentityModel from "../models/Identity.js";
-import { agent } from "../../agent.js";
+import { agent } from "../agent.js";
 
 // C4: resolve a DID and store its DID document in MongoDB for offline verification.
 // Called automatically when a platformRoot trusted issuer is added.
@@ -74,10 +74,12 @@ const getTrustedIssuersDetail = async () => {
 };
 
 // Returns true if issuerDid is in the trusted list.
-// If the list is empty, returns true (backward-compat: trust any valid signature).
+// SECURITY (fail closed): an empty trusted list trusts NOBODY. Previously an empty
+// list trusted any valid signature, which meant a freshly-deployed gateway accepted
+// VCs from any issuer. The bootstrap seeds the platform-root DID into this list so
+// the gateway's own admin DID is trusted from first start.
 const isIssuerTrusted = async (issuerDid) => {
     const issuers = await getTrustedIssuers();
-    if (issuers.length === 0) return true;   // no restriction configured yet
     return issuers.includes(issuerDid);
 };
 
