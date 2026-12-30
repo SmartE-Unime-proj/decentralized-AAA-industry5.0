@@ -5,7 +5,7 @@
  *   Plugin : PluginInject, PluginStart, PluginStop, PluginCall, PluginRemove,
  *            PluginReboot, PluginStatus
  *   Service: ServiceEnable, ServiceDisable, ServiceRestore
- *   Device : DeviceReboot, DeviceRestartLR, DevicePing
+ *   Device : DeviceReboot, DeviceRestartLR, DevicePing, DeviceEcho
  *   Board  : BoardUpdate, BoardDelete
  *   Twin   : TwinSetDesired, TwinClearDesired        (digital-twin actions)
  *
@@ -31,7 +31,7 @@ import { ROLE_ACTION_MAP } from "./env.js";
 export const IOT_ACTION_GROUPS = {
     plugin:  ["PluginInject", "PluginStart", "PluginStop", "PluginCall", "PluginRemove", "PluginReboot", "PluginStatus"],
     service: ["ServiceEnable", "ServiceDisable", "ServiceRestore"],
-    device:  ["DeviceReboot", "DeviceRestartLR", "DevicePing"],
+    device:  ["DeviceReboot", "DeviceRestartLR", "DevicePing", "DeviceEcho"],
     board:   ["BoardUpdate", "BoardDelete"],
     twin:    ["TwinSetDesired", "TwinClearDesired"]
 };
